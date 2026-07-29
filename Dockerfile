@@ -34,5 +34,9 @@ ENV PYTHONPATH=/app/src
 
 # Note: DB connection settings should be provided at runtime (e.g., via docker-compose)
 
+# Apply pending Alembic migrations before handing off to the command
+RUN chmod +x /app/docker-entrypoint.sh
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+
 # Default command runs the scraper from src; docker-compose can override to run the API server.
 CMD ["python", "-m", "app", "--config", "./config/config.json"]

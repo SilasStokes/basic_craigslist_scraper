@@ -24,6 +24,29 @@ once installed run `pip install -r requirements.txt`
 4. create the database `CREATE DATABASE craigslist;`
 
 Finally, update your `config.json` with your username and password (both are set to `postgres` by default)
+
+### database migrations
+
+Schema changes are managed with [Alembic](https://alembic.sqlalchemy.org/). Before running the scraper — and after every `git pull` — bring the schema up to date:
+
+```sh
+alembic upgrade head
+```
+
+Alembic reads the same `DB_USER` / `DB_PASSWORD` / `DB_HOST` / `DB_PORT` / `DB_NAME` environment variables the scraper uses, so no database URL is stored in `alembic.ini`. On a brand new database this is a no-op — the scraper creates its tables on first start — but it is required on any database created before a given migration landed.
+
+The Docker image runs `alembic upgrade head` automatically on container start. Set `RUN_MIGRATIONS=0` to skip it.
+
+Useful commands:
+
+```sh
+alembic current            # which revision the database is on
+alembic history            # all revisions
+alembic downgrade -1       # roll back one revision
+```
+
+Listing tables are named `cl_table_<name>` and created at runtime from your config, so there is no static model for Alembic to autogenerate against. Write migrations by hand (`alembic revision -m "..."`) and have them discover the `cl_table_*` tables via `sa.inspect(op.get_bind())` — see `migrations/versions/` for the pattern.
+
 ### config set up:
 there's an example config file stubbed out in `./config/configExample.json`. Most of the information should be self examplanatory. You'll want to save it as `./config/config.json` as that is where the script searches for it on start, unless you pass a different path (documented below in the `to run` section).
 
@@ -102,6 +125,7 @@ I had some trouble sharing the shortcut so you'll need to remake it yourself bas
 
 
 # Done
+- [x] Update the query mechanism so there's no ad bleed between links. Alerts are tracked with a `notified` column on the listing table instead of the scrape timestamp, so an ad picked up by several URLs with overlapping radiuses is only ever sent once — and one that fails to send is retried instead of being silently dropped.
 - [x] Use logging instead of prints (Fixed by connor, thank you!)
 - [x] Allow the script to be managed via the user texting the twilio number e.g user can start and stop, add a new link, give filter keywords.
 - [x] Add filter section to config, no more notifications about free dirt. 
@@ -138,8 +162,10 @@ docker compose up --build -d
 
 This will start:
 - `db`: Postgres 14
-- `scraper`: runs `python -m app --config ./config/config.json`
+- `scraper`: applies pending migrations, then runs `python -m app --config ./config/config.json`
 - `server`: runs `uvicorn server:app --host 0.0.0.0 --port 8000` exposed on port 8000
+
+The `scraper` container owns migrations; `server` has `RUN_MIGRATIONS=0` so the two do not race on the same DDL.
 
 3) Logs:
 

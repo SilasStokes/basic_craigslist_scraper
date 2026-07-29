@@ -139,23 +139,70 @@ class TestAlertManager:
     def test_send_alerts_empty_list(self, mock_logger):
         """Test sending alerts with empty listing list."""
         manager = AlertManager(logger=mock_logger)
-        
+
         # Should not raise any errors
-        manager.send_alerts([])
-    
+        assert manager.send_alerts([]) == []
+
     def test_send_alerts_with_senders(self, mock_logger):
         """Test sending alerts with configured senders."""
         manager = AlertManager(logger=mock_logger)
-        
+
         mock_sender1 = Mock()
         mock_sender2 = Mock()
         manager.add_sender(mock_sender1)
         manager.add_sender(mock_sender2)
-        
+
         mock_listing = Mock()
         mock_listing.title = "Test Listing"
-        
-        manager.send_alerts([mock_listing])
-        
+
+        delivered = manager.send_alerts([mock_listing])
+
         mock_sender1.send_alert.assert_called_once_with(mock_listing)
         mock_sender2.send_alert.assert_called_once_with(mock_listing)
+        assert delivered == [mock_listing]
+
+    def test_send_alerts_no_senders_delivers_nothing(self, mock_logger):
+        """With nothing configured, no listing counts as delivered."""
+        manager = AlertManager(logger=mock_logger)
+
+        mock_listing = Mock()
+        mock_listing.title = "Test Listing"
+
+        assert manager.send_alerts([mock_listing]) == []
+
+    def test_failed_listing_is_not_reported_as_delivered(self, mock_logger):
+        """A listing no sender could deliver must stay pending for a retry."""
+        manager = AlertManager(logger=mock_logger)
+
+        mock_sender = Mock()
+        manager.add_sender(mock_sender)
+
+        good_listing = Mock()
+        good_listing.title = "Delivered"
+        bad_listing = Mock()
+        bad_listing.title = "Failed"
+
+        def send(listing):
+            if listing is bad_listing:
+                raise Exception("network error")
+
+        mock_sender.send_alert.side_effect = send
+
+        delivered = manager.send_alerts([good_listing, bad_listing])
+
+        assert delivered == [good_listing]
+
+    def test_partial_sender_failure_still_counts_as_delivered(self, mock_logger):
+        """One working channel is enough - re-sending would double up on it."""
+        manager = AlertManager(logger=mock_logger)
+
+        broken_sender = Mock()
+        broken_sender.send_alert.side_effect = Exception("webhook down")
+        working_sender = Mock()
+        manager.add_sender(broken_sender)
+        manager.add_sender(working_sender)
+
+        mock_listing = Mock()
+        mock_listing.title = "Test Listing"
+
+        assert manager.send_alerts([mock_listing]) == [mock_listing]

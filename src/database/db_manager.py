@@ -6,7 +6,7 @@ Handles database connections, queries, and CRUD operations.
 import logging
 from typing import List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -62,22 +62,30 @@ class DatabaseManager:
         
         try:
             new_items_count = 0
-            
+            seen_cl_ids = set()
+
             with Session(self.engine) as session:
                 for listing in listings:
+                    # Overlapping search radiuses can surface the same ad more
+                    # than once within a single batch.
+                    if listing.cl_id in seen_cl_ids:
+                        self.logger.debug(f"Skipping duplicate listing: {listing.title}")
+                        continue
+
                     # Check if listing already exists
                     existing_query = select(self.db_model).where(
                         self.db_model.cl_id == listing.cl_id
                     )
                     existing_listing = session.scalars(existing_query).first()
-                    
+
                     if not existing_listing:
                         self.logger.debug(f"Adding new listing: {listing.title}")
                         session.add(listing)
+                        seen_cl_ids.add(listing.cl_id)
                         new_items_count += 1
                     else:
                         self.logger.debug(f"Skipping duplicate listing: {listing.title}")
-                
+
                 if new_items_count > 0:
                     self.logger.info(f"Committing {new_items_count} new items to database")
                     session.commit()
@@ -92,44 +100,159 @@ class DatabaseManager:
         except Exception as e:
             raise DatabaseError(f"Unexpected error saving listings: {e}")
     
-    def get_new_listings_for_alerts(
-        self, 
-        timestamp: str, 
-        filter_conditions: List
-    ) -> List:
+    def get_pending_alert_listings(self, filter_conditions: List) -> List:
         """
-        Get new listings from the current scrape that match alert criteria.
-        
+        Get listings that have never been alerted on and are not excluded by filters.
+
+        This deliberately does not key off the scrape timestamp. When two
+        configured URLs have overlapping search radiuses the same ad is scraped
+        under both, and a listing that failed to send should be retried on the
+        next cycle rather than silently dropped.
+
         Args:
-            timestamp: Timestamp of the current scrape
             filter_conditions: List of SQLAlchemy filter conditions to exclude
-            
+
         Returns:
             List of listings that should trigger alerts
-            
+
         Raises:
             DatabaseError: If database query fails
         """
         try:
             with Session(self.engine) as session:
-                # Query for listings from current scrape that don't match filters
-                from sqlalchemy import or_
-                
                 query = select(self.db_model).where(
-                    self.db_model.time_scraped == timestamp,
-                    ~or_(*filter_conditions) if filter_conditions else True
+                    self.db_model.notified.is_(False)
                 )
-                
+
+                if filter_conditions:
+                    query = query.where(~or_(*filter_conditions))
+
+                query = query.order_by(self.db_model.id)
+
                 listings = list(session.scalars(query))
-                
-                self.logger.info(f"Found {len(listings)} new listings for alerts")
+
+                self.logger.info(f"Found {len(listings)} listings pending alerts")
                 return listings
-                
+
         except SQLAlchemyError as e:
-            raise DatabaseError(f"Failed to query new listings: {e}")
+            raise DatabaseError(f"Failed to query pending listings: {e}")
         except Exception as e:
             raise DatabaseError(f"Unexpected error querying listings: {e}")
-    
+
+    def mark_listings_notified(self, listings: List) -> int:
+        """
+        Flag listings as already alerted on so they are never sent twice.
+
+        Args:
+            listings: Listing objects that were successfully delivered
+
+        Returns:
+            Number of rows updated
+
+        Raises:
+            DatabaseError: If database operation fails
+        """
+        cl_ids = [listing.cl_id for listing in listings]
+
+        if not cl_ids:
+            return 0
+
+        try:
+            with Session(self.engine) as session:
+                result = session.execute(
+                    update(self.db_model)
+                    .where(self.db_model.cl_id.in_(cl_ids))
+                    .values(notified=True)
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
+
+                self.logger.info(f"Marked {result.rowcount} listings as notified")
+                return result.rowcount
+
+        except SQLAlchemyError as e:
+            raise DatabaseError(f"Failed to mark listings as notified: {e}")
+        except Exception as e:
+            raise DatabaseError(f"Unexpected error marking listings: {e}")
+
+    def suppress_filtered_listings(self, filter_conditions: List) -> int:
+        """
+        Mark pending listings that match a filter as notified without sending.
+
+        Without this, filtered-out ads sit in the pending queue forever and get
+        re-evaluated on every cycle - and would all fire at once if the user
+        ever removed the filter word that was excluding them.
+
+        Args:
+            filter_conditions: List of SQLAlchemy filter conditions
+
+        Returns:
+            Number of rows suppressed (0 if no filters are configured)
+
+        Raises:
+            DatabaseError: If database operation fails
+        """
+        if not filter_conditions:
+            return 0
+
+        try:
+            with Session(self.engine) as session:
+                result = session.execute(
+                    update(self.db_model)
+                    .where(
+                        self.db_model.notified.is_(False),
+                        or_(*filter_conditions)
+                    )
+                    .values(notified=True)
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
+
+                if result.rowcount:
+                    self.logger.info(
+                        f"Suppressed {result.rowcount} filtered listings"
+                    )
+                return result.rowcount
+
+        except SQLAlchemyError as e:
+            raise DatabaseError(f"Failed to suppress filtered listings: {e}")
+        except Exception as e:
+            raise DatabaseError(f"Unexpected error suppressing listings: {e}")
+
+    def suppress_all_pending_listings(self) -> int:
+        """
+        Mark every pending listing as notified without sending any alerts.
+
+        Used on the first cycle after startup so the user is not blasted with
+        the entire existing board.
+
+        Returns:
+            Number of rows suppressed
+
+        Raises:
+            DatabaseError: If database operation fails
+        """
+        try:
+            with Session(self.engine) as session:
+                result = session.execute(
+                    update(self.db_model)
+                    .where(self.db_model.notified.is_(False))
+                    .values(notified=True)
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
+
+                self.logger.info(
+                    f"Suppressed {result.rowcount} pending listings without alerting"
+                )
+                return result.rowcount
+
+        except SQLAlchemyError as e:
+            raise DatabaseError(f"Failed to suppress pending listings: {e}")
+        except Exception as e:
+            raise DatabaseError(f"Unexpected error suppressing listings: {e}")
+
+
     def get_listing_count(self) -> int:
         """
         Get the total count of listings in the database.

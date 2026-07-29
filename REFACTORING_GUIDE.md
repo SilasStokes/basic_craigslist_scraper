@@ -27,11 +27,18 @@ src/
 ├── exceptions.py            # Custom exception classes
 └── models.py               # Data models and configuration
 
+migrations/                  # Alembic schema migrations
+├── env.py                  # Migration environment
+├── script.py.mako          # Revision template
+└── versions/               # Hand-written revisions
+
 tests/                       # Test suite
 ├── conftest.py             # Test configuration
 ├── test_alerts.py          # Alert system tests
+├── test_database.py        # Database and notification-state tests
 ├── test_models.py          # Model validation tests
-└── test_scraper.py         # Scraper functionality tests
+├── test_scraper.py         # Scraper functionality tests
+└── test_scraper_app.py     # End-to-end alerting loop tests
 ```
 
 ## 🔧 Key Improvements
@@ -70,6 +77,18 @@ tests/                       # Test suite
 - **Connection Management**: Proper connection handling and cleanup
 - **Duplicate Prevention**: Automatic deduplication of listings
 - **Query Optimization**: Efficient queries with proper indexing
+- **Schema Migrations**: Alembic manages schema changes; run `alembic upgrade head` before starting
+
+#### Notification state
+
+Alerting is driven by an indexed `notified` boolean on the listing table, not by the scrape timestamp:
+
+- `get_pending_alert_listings(filter_conditions)` — ads never alerted on and not excluded by filters
+- `mark_listings_notified(listings)` — called only for listings that actually reached a sender
+- `suppress_filtered_listings(filter_conditions)` — dispositions filtered-out ads so they never queue up
+- `suppress_all_pending_listings()` — used on the first cycle after startup so the existing board isn't replayed
+
+This keeps one ad to one alert when several configured URLs have overlapping search radiuses, and it means a listing whose alert failed to send is retried on the next cycle rather than being lost.
 
 ### 7. **Testing Infrastructure**
 - **Unit Tests**: Comprehensive test coverage for all modules

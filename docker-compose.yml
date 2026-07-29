@@ -50,6 +50,8 @@ services:
       DB_USER: postgres
       DB_PASSWORD: postgres
       DB_NAME: craigslist
+      # The scraper container owns migrations; skip here to avoid a DDL race
+      RUN_MIGRATIONS: "0"
     volumes:
       - ./config:/app/config:rw
     restart: unless-stopped

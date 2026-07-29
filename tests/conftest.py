@@ -6,8 +6,13 @@ Provides common test fixtures and utilities.
 import pytest
 from unittest.mock import Mock
 
-from models import Config
+from models import Config, get_db
 from utils.logger import setup_logger
+
+
+# Built once for the whole test session: get_db() registers a new mapped class
+# on the shared declarative Base, so calling it repeatedly clashes.
+ListingModel = get_db("pytest")
 
 
 @pytest.fixture
