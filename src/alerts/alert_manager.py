@@ -278,32 +278,51 @@ class AlertManager:
         self.alert_senders.append(sender)
         self.logger.info(f"Added alert sender: {sender.__class__.__name__}")
     
-    def send_alerts(self, listings: List) -> None:
+    def send_alerts(self, listings: List) -> List:
         """
         Send alerts for a list of listings using all configured senders.
-        
+
         Args:
             listings: List of listings to send alerts for
+
+        Returns:
+            The listings that reached at least one sender. Callers use this to
+            decide which listings are safe to mark as notified - anything not
+            returned here was never delivered and should be retried.
         """
         if not listings:
             self.logger.info("No listings to send alerts for")
-            return
-        
+            return []
+
         if not self.alert_senders:
             self.logger.warning("No alert senders configured")
-            return
-        
+            return []
+
         self.logger.info(f"Sending alerts for {len(listings)} listings")
-        
+
+        delivered = []
+
         for i, listing in enumerate(listings, 1):
             self.logger.info(f"Processing listing {i}/{len(listings)}: {listing.title}")
-            
+
+            sent = False
             for sender in self.alert_senders:
                 try:
                     sender.send_alert(listing)
+                    sent = True
                 except Exception as e:
                     self.logger.error(
                         f"Failed to send alert via {sender.__class__.__name__}: {e}"
                     )
-        
-        self.logger.success(f"Completed alert sending for {len(listings)} listings")
+
+            if sent:
+                delivered.append(listing)
+            else:
+                self.logger.warning(
+                    f"No sender delivered '{listing.title}' - will retry next cycle"
+                )
+
+        self.logger.success(
+            f"Completed alert sending: {len(delivered)}/{len(listings)} delivered"
+        )
+        return delivered

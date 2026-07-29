@@ -155,30 +155,42 @@ class CraigslistScraperApp:
             
             return 0
     
-    def process_alerts_for_timestamp(self, timestamp: str) -> None:
+    def process_pending_alerts(self) -> None:
         """
-        Process and send alerts for new listings from the given timestamp.
-        
-        Args:
-            timestamp: Timestamp to check for new listings
+        Send alerts for every listing that has not been notified on yet.
+
+        Alerting is driven by the `notified` flag rather than the scrape
+        timestamp, so an ad picked up by several URLs with overlapping search
+        radiuses only ever produces one alert.
         """
         try:
-            # Get new listings that should trigger alerts
-            alert_listings = self.database.get_new_listings_for_alerts(
-                timestamp, 
+            # Take filtered-out ads off the pending queue up front.
+            self.database.suppress_filtered_listings(self.filter_conditions)
+
+            alert_listings = self.database.get_pending_alert_listings(
                 self.filter_conditions
             )
-            
-            if alert_listings:
-                self.logger.info(f"Processing {len(alert_listings)} listings for alerts")
-                for i, listing in enumerate(alert_listings, 1):
-                    self.logger.info(f"{i}. {listing.title} : {listing.link}")
-                
-                # Send alerts
-                self.alert_manager.send_alerts(alert_listings)
-            else:
+
+            if not alert_listings:
                 self.logger.info("No new listings found for alerts")
-                
+                return
+
+            self.logger.info(f"Processing {len(alert_listings)} listings for alerts")
+            for i, listing in enumerate(alert_listings, 1):
+                self.logger.info(f"{i}. {listing.title} : {listing.link}")
+
+            if self.alert_manager.alert_senders:
+                delivered = self.alert_manager.send_alerts(alert_listings)
+            else:
+                # Nothing to deliver to - flag them anyway so the queue does
+                # not grow without bound.
+                self.logger.warning(
+                    "No alert senders configured - marking listings as notified"
+                )
+                delivered = alert_listings
+
+            self.database.mark_listings_notified(delivered)
+
         except Exception as e:
             self.logger.error(f"Failed to process alerts: {e}")
     
@@ -218,9 +230,13 @@ class CraigslistScraperApp:
                 continue
         
         # Process alerts (skip on initial loop)
-        if not initial_loop:
-            self.process_alerts_for_timestamp(timestamp)
-        
+        if initial_loop:
+            # Everything already on the board at startup counts as "seen" so the
+            # first cycle does not fire an alert for every existing ad.
+            self.database.suppress_all_pending_listings()
+        else:
+            self.process_pending_alerts()
+
         self.logger.info(
             f"Cycle completed. Total new listings: {total_new_listings}"
         )
