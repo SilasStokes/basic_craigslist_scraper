@@ -2,7 +2,7 @@ import os
 from typing import List, Optional
 
 from pydantic import BaseModel, EmailStr, HttpUrl, validator
-from sqlalchemy import String, Integer, create_engine
+from sqlalchemy import Boolean, String, Integer, create_engine, false
 from sqlalchemy.orm import Session, Mapped, mapped_column, DeclarativeBase, MappedAsDataclass
 
 from constants import (
@@ -146,6 +146,17 @@ def get_db(table_name: str):
         location: Mapped[str] = mapped_column(String, nullable=False)
         time_scraped: Mapped[str] = mapped_column(String, nullable=False)
 
+        # Tracks whether an alert has already gone out for this ad. The same ad
+        # shows up under every configured URL whose search radius covers it, so
+        # alerting cannot rely on "was scraped in this cycle" alone.
+        notified: Mapped[bool] = mapped_column(
+            Boolean,
+            nullable=False,
+            default=False,
+            server_default=false(),
+            index=True,
+        )
+
         def __repr__(self) -> str:
             return (
                 f'CraigslistListing('
@@ -153,7 +164,8 @@ def get_db(table_name: str):
                 f'title="{self.title}", '
                 f'location="{self.location}", '
                 f'posted={self.time_posted}, '
-                f'scraped={self.time_scraped}'
+                f'scraped={self.time_scraped}, '
+                f'notified={self.notified}'
                 f')'
             )
         
